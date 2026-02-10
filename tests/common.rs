@@ -1,22 +1,44 @@
 use std::{convert::Infallible, future::Future, path::PathBuf, time::Duration};
 
 use bytes::{Bytes, BytesMut};
-use http::{Request, Response};
 use http_body_util::{BodyExt, Full};
-use hyper::{body::Incoming, server::conn::http1, service::service_fn};
+use hyper::{body::Incoming, server::conn::http1, service::service_fn, Request, Response};
 use hyper_util::rt::TokioIo;
 use libc::VMADDR_CID_LOCAL;
+use nix::sys::socket::VsockAddr;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixListener,
 };
 use tokio_vsock::VsockListener;
 use uuid::Uuid;
-use vsock::VsockAddr;
 
 #[allow(unused)]
 pub fn serve_unix() -> PathBuf {
     let socket_path = PathBuf::from("/tmp").join(Uuid::new_v4().to_string());
+
+    let cloned_socket_path = socket_path.clone();
+    in_tokio_thread(async move {
+        let listener = UnixListener::bind(cloned_socket_path).unwrap();
+
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service_fn(responder))
+                    .await
+                    .unwrap();
+            });
+        }
+    });
+
+    std::thread::sleep(Duration::from_millis(1));
+    socket_path
+}
+
+#[allow(unused)]
+pub fn serve_unix_abstract() -> PathBuf {
+    let socket_path = PathBuf::from("\0test").with_extension(Uuid::new_v4().to_string());
 
     let cloned_socket_path = socket_path.clone();
     in_tokio_thread(async move {
